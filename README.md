@@ -24,10 +24,13 @@ Vibe3D works alongside [VibeUE](https://github.com/kevinpbuckley/VibeUE) but doe
   `get_dynamic_mesh` is Python-only and hands the live mesh to native GeometryScript.
 - **`modeling` skill**: native modeling, Python naming, selection bridging, frame semantics,
   texturing, rigging and gotchas. Discovered natively from `Skills/`; edits are read on the next `GetSkills`.
-- **Agent guide**: `Vibe3D.GenerateAgentConfig [ClaudeCode|Gemini|Codex|Hermes|Cursor|Copilot|All] [import]`
-  installs the generated block from `Content/samples/AGENTS.md.sample`; re-running refreshes that
-  block without replacing the rest of the target file. `import` uses an `@path` for clients that
-  support imports.
+- **Agent guide**: console command `Vibe3D.GenerateAgentConfig [ClaudeCode|Gemini|Codex|Hermes|Cursor|Copilot|All] [full|import]`
+  writes a short brief (`Content/samples/AGENTS.brief.md.sample`) that points at the full guide
+  (`Content/samples/AGENTS.md.sample`) into your project's `CLAUDE.md` / `GEMINI.md` / `AGENTS.md`
+  (default `All`) inside a `<!-- BEGIN Vibe3D -->…<!-- END Vibe3D -->` block, so re-running refreshes
+  only that block and leaves the rest of the file alone. Memory files load into every session, hence the
+  brief; `full` copies the whole guide in, `import` writes a one-line `@path` for the two clients that
+  resolve imports (Claude Code, Gemini CLI).
 
 Quick taste (editor Python):
 
