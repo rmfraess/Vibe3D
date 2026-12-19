@@ -31,7 +31,7 @@
 // Regression tests for LoadMeshFromSkeletalMesh reads that return nothing usable:
 // - a LOD with zero vertices was reported as a successful load and kept a session handle;
 // - during Play In Editor the editor asset API refuses, and the call reported "SkeletalMesh not found" for an asset
-//   that exists. It now refuses by name before the editor asset API and points at the native GeometryScript reads.
+//   that exists. It now refuses by name before the editor asset API (alternatives: UModelingService.h).
 //
 // Safety contract of both tests:
 // - Ownership: each test makes a new GUID folder, refuses to start if the folder, the mesh or its skeleton already
@@ -40,8 +40,10 @@
 // - Handles: a sentinel handle is created first; each service call is bracketed by a full before/after handle list.
 //   Only the handle a call returned (or, as a reported error, a handle that appeared during that one call) is released.
 //   The sentinel must survive unchanged and the final list must equal the starting one.
-// - PIE (PlayInEditor test only, NonNullRHI): runs only in an unattended editor started with -Vibe3DEmptyReadPIE (an
-//   isolated automation host); anywhere else it logs "SKIPPED:" and touches nothing. It refuses to run if any play
+// - Gate (both tests): each runs only in an unattended editor started with -Vibe3DEmptyReadPIE (an isolated automation
+//   host); anywhere else it logs "SKIPPED:" first and touches nothing. Deleting the fixture objects can clear the
+//   editor's undo history, and the PIE test starts a play session.
+// - PIE (PlayInEditor test only, NonNullRHI): it refuses to run if any play
 //   session is active, queued or any PIE world context exists; starts its own single-process, single-client,
 //   standalone, in-process session with a test-owned copy of the play settings. RequestPlaySession stores its own
 //   duplicate of those settings (PlayLevel.cpp:1007-1019), and that duplicate becomes the session's
@@ -272,6 +274,11 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVibe3DSkeletalReadZeroVertexTest, "Vibe3D.Mode
 bool FVibe3DSkeletalReadZeroVertexTest::RunTest(const FString&)
 {
 	using namespace Vibe3DEmptyReadTests;
+	if (!FApp::IsUnattended() || !FParse::Param(FCommandLine::Get(), TEXT("Vibe3DEmptyReadPIE")))
+	{
+		AddInfo(TEXT("SKIPPED: deletes its unsaved fixture objects (can clear the editor's undo history); runs only in an unattended isolated automation editor with -Vibe3DEmptyReadPIE"));
+		return true;
+	}
 	const FOwnedFolder F = NewOwnedFolder(TEXT("SK_EmptyRead"));
 	const FString Pre = PreflightFolder(F);
 	if (!Pre.IsEmpty()) { AddError(TEXT("preflight: ") + Pre); return false; }   // nothing created, nothing to clean

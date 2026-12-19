@@ -30,7 +30,7 @@
 #include "Misc/Parse.h"
 #include "UDynamicMesh.h"
 
-// GEOHELP (#179) regression for the help text: what the posed read leaves out versus the native component copy, which
+// Regression for the help text: what the posed read leaves out versus the native component copy, which
 // reversed duplicate faces GeometryScript refuses, and that two-sidedness lives on the material. Fixture: one unsaved
 // skeletal mesh under a fresh unique root, one transient actor, transient materials. Nothing outside that root is touched,
 // and cleanup deletes only the exact objects this test made (refused when anything else, or anything on disk, is there).
@@ -60,19 +60,55 @@ namespace
 		return Z;
 	}
 
-	/** Releases only the handles this test created and destroys only its own actor, on every exit path (no session-wide reset). */
+	/**
+	 * Everything this test owns, cleaned once on every exit path (early returns included): its own handles and actor
+	 * (no session-wide reset), then, once the save was attempted, the exact unsaved fixture objects under Root. The
+	 * deletion is refused when anything else, or anything on disk, is under Root.
+	 */
 	struct FOwnedFixture
 	{
+		FAutomationTestBase& Test;
+		const FString Root;
+		const FString MeshPath;
+		bool bAssetsMayExist = false;
+		bool bCleaned = false;
 		TArray<int32> Handles;
 		TWeakObjectPtr<AActor> Actor;
-		void Release()
+
+		FOwnedFixture(FAutomationTestBase& InTest, const FString& InRoot, const FString& InMeshPath) : Test(InTest), Root(InRoot), MeshPath(InMeshPath) {}
+		~FOwnedFixture() { Cleanup(); }
+
+		void Cleanup()
 		{
+			if (bCleaned) { return; }
+			bCleaned = true;
 			if (AActor* A = Actor.Get()) { A->Destroy(); }
 			Actor.Reset();
 			for (const int32 Handle : Handles) { UModelingService::ReleaseMesh(Handle); }
 			Handles.Reset();
+			if (!bAssetsMayExist) { return; }
+			FAssetCompilingManager::Get().FinishAllCompilation();
+			USkeletalMesh* SK = FindObject<USkeletalMesh>(nullptr, *(MeshPath + TEXT(".SK_GeoHelp")));
+			USkeleton* Skel = SK ? SK->GetSkeleton() : FindObject<USkeleton>(nullptr, *(MeshPath + TEXT("_Skeleton.SK_GeoHelp_Skeleton")));
+			TSet<FString> Expected;
+			TArray<UObject*> ToDelete;
+			if (SK) { Expected.Add(SK->GetPathName()); ToDelete.Add(SK); }
+			if (Skel && Skel->GetPathName().StartsWith(Root + TEXT("/"))) { Expected.Add(Skel->GetPathName()); ToDelete.Add(Skel); }
+			const TArray<FString> Listed = UEditorAssetLibrary::ListAssets(Root, true, false);
+			bool bOwned = Listed.Num() == Expected.Num();
+			for (const FString& Path : Listed)
+			{
+				bOwned &= Expected.Contains(Path) && !FPackageName::DoesPackageExist(FPackageName::ObjectPathToPackageName(Path));
+			}
+			if (!bOwned)
+			{
+				Test.AddError(FString::Printf(TEXT("CLEANUP REFUSED under %s: listed [%s]"), *Root, *FString::Join(Listed, TEXT(", "))));
+				return;
+			}
+			if (ToDelete.Num() > 0) { Test.TestTrue(TEXT("fixture objects deleted"), UEditorAssetLibrary::DeleteLoadedAssets(ToDelete)); }
+			Test.TestEqual(TEXT("nothing left under the fixture root"), UEditorAssetLibrary::ListAssets(Root, true, false).Num(), 0);
+			Test.TestFalse(TEXT("nothing written to disk"), FPackageName::DoesPackageExist(MeshPath));
 		}
-		~FOwnedFixture() { Release(); }
 	};
 }
 
@@ -107,7 +143,7 @@ bool FVibe3DModelingGeoHelpTest::RunTest(const FString&)
 	}
 	AddInfo(TEXT("GEOHELP fixture root ") + Root);
 
-	FOwnedFixture Owned;
+	FOwnedFixture Owned(*this, Root, MeshPath);
 	TArray<int32>& Handles = Owned.Handles;
 	// --- Fixture: body box (bone root, weight 1) + flap box (bone flap, weight 1; root 0). -----------------------------
 	const FModelingResult Created = UModelingService::CreateMesh();
@@ -129,6 +165,7 @@ bool FVibe3DModelingGeoHelpTest::RunTest(const FString&)
 	FModelingBoneDef BoneFlap; BoneFlap.Name = TEXT("flap"); BoneFlap.ParentName = TEXT("root"); BoneFlap.Transform = FTransform(FVector(0, 175, 0));
 	TestTrue(TEXT("bones created"), UModelingService::CreateBones(H, { BoneRoot, BoneFlap }).bSuccess);
 	TestTrue(TEXT("flap bound"), UModelingService::BindSelectionToBone(H, TEXT("flap"), TEXT("flap"), 1.f).bSuccess);
+	Owned.bAssetsMayExist = true;   // from here every exit path deletes the exact fixture objects
 	const FModelingResult Saved = UModelingService::SaveMeshToSkeletalMesh(H, MeshPath, TEXT(""), /*bReplaceExisting*/ false, /*bSaveAsset*/ false);
 	TestTrue(FString::Printf(TEXT("unsaved skeletal fixture: %s"), *Saved.Message), Saved.bSuccess);
 	USkeletalMesh* SK = FindObject<USkeletalMesh>(nullptr, *(MeshPath + TEXT(".SK_GeoHelp")));
@@ -259,27 +296,7 @@ bool FVibe3DModelingGeoHelpTest::RunTest(const FString&)
 	TestTrue(TEXT("control: TwoSided=false material reports one-sided"), FaceOne->GetMaterial(0) == OneSidedMat && !FaceOne->GetMaterial(0)->IsTwoSided());
 
 	// --- Cleanup: only the exact objects made here, only when nothing else and nothing on disk is under the root. --------
-	Owned.Release();
-	FAssetCompilingManager::Get().FinishAllCompilation();
-	USkeleton* Skel = SK->GetSkeleton();
-	TSet<FString> Expected = { SK->GetPathName() };
-	if (Skel && Skel->GetPathName().StartsWith(Root + TEXT("/"))) { Expected.Add(Skel->GetPathName()); }
-	const TArray<FString> Listed = UEditorAssetLibrary::ListAssets(Root, true, false);
-	bool bOwned = Listed.Num() == Expected.Num();
-	for (const FString& Path : Listed)
-	{
-		bOwned &= Expected.Contains(Path) && !FPackageName::DoesPackageExist(FPackageName::ObjectPathToPackageName(Path));
-	}
-	if (!bOwned)
-	{
-		AddError(FString::Printf(TEXT("CLEANUP REFUSED under %s: listed [%s]"), *Root, *FString::Join(Listed, TEXT(", "))));
-		return true;
-	}
-	TArray<UObject*> ToDelete = { SK };
-	if (Expected.Num() == 2) { ToDelete.Add(Skel); }
-	TestTrue(TEXT("fixture objects deleted"), UEditorAssetLibrary::DeleteLoadedAssets(ToDelete));
-	TestEqual(TEXT("nothing left under the fixture root"), UEditorAssetLibrary::ListAssets(Root, true, false).Num(), 0);
-	TestFalse(TEXT("nothing written to disk"), FPackageName::DoesPackageExist(MeshPath));
+	Owned.Cleanup();
 	return true;
 }
 
