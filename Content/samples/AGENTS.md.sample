@@ -52,7 +52,7 @@ existing assets when authorized; inspect the saved result, collision, LODs and r
 | UV and textures | `get_uv_stats`, `create_noise_texture`, `draw_on_texture` |
 | Detail | `append_mesh_along_polyline`, `cut_groove_along_polyline` |
 | Skeletal LODs in place | `load_mesh_from_skeletal_mesh` (source model; remembers asset + LOD), `save_mesh_to_skeletal_mesh_lod` (validated write of ONE LOD; keeps skeleton, slots, other LODs), `inspect_skeletal_mesh` |
-| Garment fit (posed) | `load_mesh_from_skinned_component` (the pose a placed or PIE character has now), `measure_penetration`, `push_inside`, `push_outside`, `select_hidden_by`, `unpose_mesh` |
+| Garment fit (posed) | `load_mesh_from_skinned_component` (editor world only, bone-skinning only; fails during PIE — use native `GeometryScript_SceneUtils.copy_mesh_from_component` with `SOURCE_MODEL` for PIE or morph targets), `measure_penetration`, `push_inside`, `push_outside`, `select_hidden_by`, `unpose_mesh` |
 | Accessories | `skin_to_surface` (weights from the skinned surface underneath; Surface / Inpaint / Rigid), `remap_lod_bones` (off bones the leader drops at lower LODs) |
 | Generated props | `intake_generated_mesh` (GLB/FBX/OBJ -> one StaticMesh: real-world size, pivot, decimation, texture cap, LODs, collision, report) |
 | Raw vertex access | `get_vertex_positions` / `set_vertex_positions` (plain Vector lists; `set_vertex_positions` rejects a wrong-size buffer); read the skill's `geometryscript-cheatsheet.md` before raw GeometryScript |

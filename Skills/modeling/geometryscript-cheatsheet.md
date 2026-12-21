@@ -70,7 +70,7 @@ mesh: `dm = svc.get_dynamic_mesh(h)`; the library edits it in place and the next
 | `GeometryScript_MeshGeodesic` | `UGeometryScriptLibrary_MeshGeodesicFunctions` | `get_shortest_vertex_path`, `create_surface_path` |
 | `GeometryScript_MeshSculptLayers` | `UGeometryScriptLibrary_MeshSculptLayersFunctions` | `enable_sculpt_layers`, `set_sculpt_layer_weight` |
 | `GeometryScript_Bake` | `UGeometryScriptLibrary_MeshBakeFunctions` | `bake_texture`, `bake_vertex`, `make_bake_type_*` |
-| `GeometryScript_SceneUtils` | `UGeometryScriptLibrary_SceneUtilityFunctions` | `copy_mesh_from_component` (render geometry of any mesh component), `set_component_material_list` |
+| `GeometryScript_SceneUtils` | `UGeometryScriptLibrary_SceneUtilityFunctions` | `copy_mesh_from_component` (use `SOURCE_MODEL` for PIE or evaluated morph targets; `RENDER_DATA` re-runs bone refresh, cross-checks only), `set_component_material_list` |
 | `GeometryScript_MeshPoolUtility` | `UGeometryScriptLibrary_MeshPoolFunctions` | `get_global_mesh_pool` (temporary meshes in Blueprints; in Python just use `unreal.DynamicMesh()`) |
 | `GeometryScript_List` | `UGeometryScriptLibrary_ListUtilityFunctions` | `convert_*_list_to_array`, `convert_array_to_*_list`, `get_*_list_length`, `get_*_list_item` (see below) |
 | `GeometryScript_VectorMath` | `UGeometryScriptLibrary_VectorMathFunctions` | element-wise math on Vector/Scalar lists (`vector_length`, `vector_dot`, `scalar_multiply`, ...) |
@@ -141,4 +141,12 @@ Selections are a different struct again (`unreal.GeometryScriptMeshSelection`); 
   source model a writer expects (a jam script failed with `dm verts 10364 != weight verts 10350`).
   `svc.load_mesh_from_skeletal_mesh(path, lod)` reads the source model and `svc.save_mesh_to_skeletal_mesh_lod(h)`
   validates and writes the LOD back in place, so a skeletal round trip needs no raw `copy_mesh_to_skeletal_mesh`.
+- **Posed or morph-inclusive skeletal component reads (and PIE):** `GeometryScript_SceneUtils.copy_mesh_from_component`
+  with `requested_lod.lod_type = unreal.GeometryScriptLODType.SOURCE_MODEL` reads the evaluated pose with morph
+  targets (blend shapes) and works during PIE (needs that source LOD). Avoid `RENDER_DATA` except for cross-checks:
+  it calls `GetCPUSkinnedVertices`, which re-runs bone refresh and can mask a frozen-component pose bug.
+  `ModelingService.load_mesh_from_skinned_component` is editor-world only and applies bone skinning only.
+- **`add_triangles_to_mesh` silently drops duplicate-vertex faces (even reversed winding).** A second triangle
+  repeating another face's three vertex IDs is refused and returns ID `-1`. For a face visible from both sides,
+  use a two-sided material or separate vertices, and check returned IDs and `get_num_triangle_i_ds`.
 - Every library function takes the `UDynamicMesh` first and edits it in place; the returned mesh is the same object.

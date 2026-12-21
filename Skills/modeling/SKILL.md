@@ -172,9 +172,9 @@ These tools have no native equivalent; native loads do not record the origin, po
 | Area | Service functions |
 |---|---|
 | Generated-prop intake | `intake_generated_mesh(file, asset_path, target_size_cm, fit_axis="Height", yaw_deg=0, pivot="BottomCenter", max_triangles=20000, max_texture_size=1024, collision="ConvexHulls", max_convex_hulls=4, lod_percents="", target_box_cm=Vector(), enable_nanite=False, force=False)` → `ModelingIntakeReport` (import GLB/FBX/OBJ, merge, scale, pivot, decimate, cap textures, LODs, collision; see **Generated props**) |
-| Posed reads and garment fit | `load_mesh_from_skinned_component(actor_label, component_name="", world_space=False, lod_index=0, prefer_play_world=True)` (the component's CURRENT pose; PIE first), `unpose_mesh(handle)`, `measure_penetration(handle, other, "Inside|Outside", margin, max_distance=5, sel="", out_selection="")` → `ModelingPenetrationReport`, `push_inside(handle, other, margin, sel, max_distance, smooth_iterations)`, `push_outside(...)`, `select_hidden_by(handle, name, other, margin, max_distance, all_vertices=True)` — see **Fitting garments** |
+| Posed reads and garment fit | `load_mesh_from_skinned_component(actor_label, component_name="", world_space=False, lod_index=0, prefer_play_world=True)` (editor world only, bone-skinning only; fails while PIE runs — see **Fitting garments**), `unpose_mesh(handle)`, `measure_penetration(handle, other, "Inside|Outside", margin, max_distance=5, sel="", out_selection="")` → `ModelingPenetrationReport`, `push_inside(handle, other, margin, sel, max_distance, smooth_iterations)`, `push_outside(...)`, `select_hidden_by(handle, name, other, margin, max_distance, all_vertices=True)` — see **Fitting garments** |
 | Accessory re-skin | `skin_to_surface(handle, source_handle, mode="Surface|Inpaint|Rigid", rigid_bone_name="", bones_from_skeletal_mesh="", smooth_iterations=0, smooth_strength=0)` (weights from the skinned surface underneath), `remap_lod_bones(asset_path, reference_skeletal_mesh_path)` (move weight off bones the leader drops at lower LODs) — see **Accessories that follow a surface** |
-| Skeletal LODs in place | `load_mesh_from_skeletal_mesh(path, lod)` (source model; the handle remembers where it came from), `save_mesh_to_skeletal_mesh_lod(handle, asset_path="", lod_index=-1)` (write ONE LOD back, validated; keeps skeleton, slots and the other LODs; lod_index == LOD count appends), `inspect_skeletal_mesh(path)` (slots, per-LOD source / verts / tris / bones used) — see **Editing a skeletal mesh LOD in place** |
+| Skeletal LODs in place | `load_mesh_from_skeletal_mesh(path, lod)` (editor world only, source model; fails on 0-vertex LODs or during PIE; the handle remembers where it came from), `save_mesh_to_skeletal_mesh_lod(handle, asset_path="", lod_index=-1)` (write ONE LOD back, validated; keeps skeleton, slots and the other LODs; lod_index == LOD count appends), `inspect_skeletal_mesh(path)` (slots, per-LOD source / verts / tris / bones used) — see **Editing a skeletal mesh LOD in place** |
 
 Report types:
 - `FModelingPenetrationReport` (`measure_penetration`): `success`, `message`, `vertices_checked`, `violations`, `max_depth`, `average_depth`, `worst_position`, `worst_vertex`.
@@ -282,12 +282,13 @@ svc.save_mesh_to_skeletal_mesh_lod(low_handle, "/Game/Chars/SKM_Shirt", 3)   # l
 ## Fitting garments: skin under cloth, cloth off skin, in the pose the game uses
 
 Poke-through depends on the pose: a fit that is clean in the reference pose can be 10+ cm wrong seated, and
-runtime post-process / corrective bones only exist on the running component. So read the meshes **as posed** —
-from PIE when it is running — fit them against each other, then take the result back to the reference pose and
-write it into the asset LOD:
+runtime post-process / corrective bones only exist on the running component. `load_mesh_from_skinned_component`
+is **editor-world only** (it loads the asset through `load_mesh_from_skeletal_mesh`, which refuses while Play
+In Editor runs — even with `prefer_play_world=True`, it finds the PIE actor and then fails by name). For a
+posed **editor-world** character, read, fit, unpose and write back into the asset LOD:
 
 ```python
-# the character is posed in PIE (or in the editor world); both handles in the same (component) space
+# editor world only (not while PIE runs); both handles in the same (component) space
 body  = svc.load_mesh_from_skinned_component("BP_Ava", "Body",  False).handle
 dress = svc.load_mesh_from_skinned_component("BP_Ava", "Dress", False).handle   # a leader-pose follower reads the leader's pose
 r = svc.measure_penetration(body, dress, "Inside", 0.3, 5.0, "", "poking")      # skin poking through the dress
@@ -296,6 +297,12 @@ svc.push_inside(body, dress, 0.3, "", 5.0, 2)          # skin moved under the dr
 svc.unpose_mesh(body)                                  # back to the reference pose (edits carried through the inverse skinning)
 svc.save_mesh_to_skeletal_mesh_lod(body)               # into the body asset LOD it came from
 ```
+
+For a **posed PIE component**, or whenever **evaluated morph targets (blend shapes)** matter, read natively
+instead: `unreal.GeometryScript_SceneUtils.copy_mesh_from_component(component, dm, opts, read_lod)` with
+`read_lod.lod_type = unreal.GeometryScriptLODType.SOURCE_MODEL` (needs that source LOD; uses the component's
+own evaluated bone transforms and morphs). Avoid `RENDER_DATA` except for one-off cross-checks: it calls
+`GetCPUSkinnedVertices`, which re-runs bone refresh and can mask a frozen-component pose fault.
 
 | Need | Call |
 |---|---|
@@ -311,14 +318,18 @@ svc.save_mesh_to_skeletal_mesh_lod(body)               # into the body asset LOD
 - **Push rather than delete for dresses and open garments.** Deleting skin under a dress leaves holes where the
   dress opens or moves (a see-through crotch, hollow legs). Push the skin in with a margin, and keep deletion for
   regions that are covered in every pose.
-- **Fit in every pose the game uses.** One pose's fix can break another. Pose the character (PIE, each clip or
-  seated/standing state), read, measure, push, unpose, save — once per pose, worst first — and re-measure the
-  earlier poses at the end. (If VibeMetaHumans is installed, its wardrobe tools wrap this for MetaHuman bodies and
-  their post-process bones; this service is the generic mesh-vs-mesh layer underneath.)
+- **Fit in every pose the game uses.** One pose's fix can break another. Pose the character in the editor
+  world (each pose state), read, measure, push, unpose, save — once per pose, worst first — and re-measure
+  the earlier poses at the end. For PIE poses, read with `GeometryScript_SceneUtils.copy_mesh_from_component`
+  (`SOURCE_MODEL`) instead; stop PIE before calling `load_mesh_from_skinned_component` /
+  `save_mesh_to_skeletal_mesh_lod`. (If VibeMetaHumans is installed, its wardrobe tools wrap this for
+  MetaHuman bodies and their post-process bones; this service is the generic mesh-vs-mesh layer underneath.)
 - **A posed handle cannot be saved as a reference pose** (`save_mesh_to_skeletal_mesh_lod` refuses it, and a
   native copy into another handle drops the pose record, so never copy a posed handle). `unpose_mesh` first. Normals are not re-skinned in the pose; only positions are.
-- The handle's vertex IDs are the asset LOD's source-model IDs, so selections, weights and the write-back all line
-  up; morph targets and cloth simulation are not applied to the posed read.
+- `load_mesh_from_skinned_component` is bone skinning only: the handle's vertex IDs are the asset LOD's
+  source-model IDs, so selections, weights and the write-back all line up, while morph targets (blend shapes)
+  and cloth simulation are NOT applied. For evaluated morph targets, use
+  `GeometryScript_SceneUtils.copy_mesh_from_component` with `SOURCE_MODEL` (above).
 
 ## Accessories that follow a surface (ties, dog tags, scarves, holsters)
 
@@ -335,7 +346,7 @@ unreal.GeometryScript_AssetUtils.copy_mesh_from_static_mesh(unreal.load_asset("/
 unreal.GeometryScript_MeshTransforms.transform_mesh(svc.get_dynamic_mesh(acc), fitted_transform_in_body_space)
 # 2. the surface it lies on, in the SAME space: the garment asset (its own reference pose; fine when it matches the body's) ...
 shirt = svc.load_mesh_from_skeletal_mesh("/Game/Chars/Ava/SKM_Ava_Shirt").handle
-#    ... or the garment exactly as displayed on a placed character (follower of the body):
+#    ... or the garment exactly as displayed on a placed character (editor world only, follower of the body):
 # shirt = svc.load_mesh_from_skinned_component("BP_Ava", "Shirt", False).handle
 # 3. weights from the closest surface point; the result carries the BODY's skeleton so it can follow the body
 print(svc.skin_to_surface(acc, shirt, "Surface", "", body).message)     # top bones with their share
@@ -351,7 +362,7 @@ print(svc.remap_lod_bones("/Game/Props/SKM_Tie", body).message)
   the transferred weights.
 - **Both meshes must be in the same space.** The weights come from proximity: an accessory in world space against
   a garment in component space finds nothing sensible. Load the surface at the reference pose (asset) or as
-  displayed (`load_mesh_from_skinned_component` with `world_space=False`) and put the accessory in that space.
+  displayed (editor-world `load_mesh_from_skinned_component` with `world_space=False`) and put the accessory in that space.
 - **`bones_from_skeletal_mesh`** gives the result another mesh's skeleton (the body it will follow); weights are
   matched by bone name. Without it the result carries the source's bones.
 - **Attach** the saved mesh as a leader-pose follower of the body (a SkeletalMeshComponent with `set_leader_pose_component(body)`;
