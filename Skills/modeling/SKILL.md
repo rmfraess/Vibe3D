@@ -301,7 +301,8 @@ svc.save_mesh_to_skeletal_mesh_lod(body)               # into the body asset LOD
 For a **posed PIE component**, or whenever **evaluated morph targets (blend shapes)** matter, read natively
 instead: `unreal.GeometryScript_SceneUtils.copy_mesh_from_component(component, dm, opts, read_lod)` with
 `read_lod.lod_type = unreal.GeometryScriptLODType.SOURCE_MODEL` (needs that source LOD; uses the component's
-own evaluated bone transforms and morphs). Avoid `RENDER_DATA` except for one-off cross-checks: it calls
+own evaluated bone transforms and morphs, but not cloth simulation, physics or grooms).
+Avoid `RENDER_DATA` except for one-off cross-checks: it calls
 `GetCPUSkinnedVertices`, which re-runs bone refresh and can mask a frozen-component pose fault.
 
 | Need | Call |

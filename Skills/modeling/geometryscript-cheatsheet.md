@@ -141,6 +141,7 @@ Selections are a different struct again (`unreal.GeometryScriptMeshSelection`); 
   source model a writer expects (a jam script failed with `dm verts 10364 != weight verts 10350`).
   `svc.load_mesh_from_skeletal_mesh(path, lod)` reads the source model and `svc.save_mesh_to_skeletal_mesh_lod(h)`
   validates and writes the LOD back in place, so a skeletal round trip needs no raw `copy_mesh_to_skeletal_mesh`.
+  Raw GeometryScript `copy_mesh_to_skeletal_mesh` converts vertex colours from sRGB to linear by default.
 - **Posed or morph-inclusive skeletal component reads (and PIE):** `GeometryScript_SceneUtils.copy_mesh_from_component`
   with `requested_lod.lod_type = unreal.GeometryScriptLODType.SOURCE_MODEL` reads the evaluated pose with morph
   targets (blend shapes) and works during PIE (needs that source LOD). Avoid `RENDER_DATA` except for cross-checks:
