@@ -709,7 +709,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Vibe3D|Modeling", meta = (AICallable, AIAccessMode = "Write", DisplayName = "Append Mesh Along Polyline"))
 	static FModelingResult AppendMeshAlongPolyline(int32 Handle, int32 OtherHandle, const TArray<FVector>& Points, float Spacing = 10.f, FVector UpVector = FVector::UpVector, float Scale = 1.f);
 
-	/** Cut a rectangular groove (Width across, Depth into the surface along -UpVector, and as far out along +UpVector) following a polyline — recessed panel lines and seams. */
+	/** Cut a rectangular groove (Width across, Depth into the surface along -UpVector, and as far out along +UpVector) following a polyline — recessed panel lines and seams.
+	 *  On a closed mesh the cut is checked: at least one open groove must be found and no sealed cavity left, or it fails with the mesh unchanged; otherwise it reports the removed volume. A groove on the wall of an existing cavity is allowed.
+	 *  Use non-overlapping solids: a cut that grooves one piece can still remove another.
+	 *  When the mesh is open, before or after the cut, the cut is kept but reported as not verified. */
 	UFUNCTION(BlueprintCallable, Category = "Vibe3D|Modeling", meta = (AICallable, AIAccessMode = "Write", DisplayName = "Cut Groove Along Polyline"))
 	static FModelingResult CutGrooveAlongPolyline(int32 Handle, const TArray<FVector>& Points, float Width = 1.f, float Depth = 1.f, FVector UpVector = FVector::UpVector);
 public:

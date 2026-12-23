@@ -153,6 +153,7 @@ and test a deformed pose before saving. `clear_selections` drops named selection
   cap/outward guarantees; explicitly check caps, closedness and orientation.
 - Booleans and hole filling can leave ID gaps: compact before XAtlas. Repair can open a mesh; check
   closedness again, especially before boolean/voxel work. Recreate selections after topology edits.
+- A returned mesh does not prove a boolean worked: compare volume before and after on a closed mesh.
 - Check unwraps with `get_uv_stats`: zero unset triangles and near-zero overlap unless deliberate.
   Conformal unwraps can fold on cylindrical islands; XAtlas or suitable projection can be safer.
   Vertex-color masks smear across large triangles; use per-pixel logic or a densely tessellated copy.

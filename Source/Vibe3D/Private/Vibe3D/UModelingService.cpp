@@ -41,6 +41,7 @@
 #include "GeometryScript/SceneUtilityFunctions.h"
 #include "Components/MeshComponent.h"
 
+#include "Algo/AllOf.h"
 #include "Animation/Skeleton.h"
 #include "Components/StaticMeshComponent.h"
 #include "Editor.h"
@@ -3116,6 +3117,54 @@ FModelingResult UModelingService::AppendMeshAlongPolyline(int32 Handle, int32 Ot
 	return Finish(Handle, Mesh, Debug, FString::Printf(TEXT("Stamped handle %d %d time(s) along a %d-point polyline every %.1f"), OtherHandle, Transforms.Num(), Points.Num(), Spacing));
 }
 
+namespace
+{
+	double SignedVolume(UDynamicMesh* Mesh)
+	{
+		double Volume = 0.0;
+		Mesh->ProcessMesh([&Volume](const FDynamicMesh3& M) { Volume = TMeshQueries<FDynamicMesh3>::GetVolumeArea(M).X; });
+		return Volume;
+	}
+
+	/**
+	 * What subtracting Tool from Original left in Result, shell by shell. A face is the tool's when its corners and centre lie on the
+	 * tool and not all on the original surface, so faces the two share do not count. A shell with tool faces and others is an open
+	 * groove; a closed shell wholly on the tool and facing into the solid is a sealed cavity. Result and Tool must face outward.
+	 */
+	void FindGroove(const FDynamicMesh3& Result, const FDynamicMesh3& Tool, const FDynamicMesh3& Original, double Tolerance, bool& bOutOpen, bool& bOutSealed)
+	{
+		bOutOpen = bOutSealed = false;
+		FDynamicMeshAABBTree3 ToolTree(&Tool, true), OriginalTree(&Original, true);
+		const auto LiesOn = [&](FDynamicMeshAABBTree3& Tree, int32 Tid)
+		{
+			FVector3d P[4];
+			Result.GetTriVertices(Tid, P[0], P[1], P[2]);
+			P[3] = Result.GetTriCentroid(Tid);
+			return Algo::AllOf(P, [&](const FVector3d& Point)
+			{
+				double DistSq = 0.0;
+				return Tree.FindNearestTriangle(Point, DistSq, IMeshSpatial::FQueryOptions(Tolerance)) != FDynamicMesh3::InvalidID;
+			});
+		};
+		FMeshConnectedComponents Components(&Result);
+		Components.FindConnectedTriangles();
+		for (int32 i = 0; i < Components.Num(); ++i)
+		{
+			const TArray<int32>& Shell = Components.GetComponent(i).Indices;
+			bool bToolFace = false, bOtherFace = false, bClosed = true;
+			for (const int32 Tid : Shell)
+			{
+				const bool bOnTool = LiesOn(ToolTree, Tid);
+				bOtherFace |= !bOnTool;
+				bToolFace = bToolFace || (bOnTool && !LiesOn(OriginalTree, Tid));
+				bClosed &= !Result.IsBoundaryTriangle(Tid);
+			}
+			bOutOpen |= bToolFace && bOtherFace;
+			bOutSealed |= bToolFace && !bOtherFace && bClosed && TMeshQueries<FDynamicMesh3>::GetVolumeArea(Result, Shell).X < 0.0;
+		}
+	}
+}
+
 FModelingResult UModelingService::CutGrooveAlongPolyline(int32 Handle, const TArray<FVector>& Points, float Width, float Depth, FVector UpVector)
 {
 	UDynamicMesh* Mesh = FindMesh(Handle);
@@ -3137,19 +3186,58 @@ FModelingResult UModelingService::CutGrooveAlongPolyline(int32 Handle, const TAr
 	if (Frames.Num() < 2) { return Fail(Handle, TEXT("Polyline has fewer than 2 distinct points")); }
 	const TArray<FVector2D> Profile = { FVector2D(-Width * 0.5, -Depth), FVector2D(Width * 0.5, -Depth), FVector2D(Width * 0.5, Depth), FVector2D(-Width * 0.5, Depth) };
 
-	int32 ToolHandle = -1;
-	UDynamicMesh* Tool = NewSessionMesh(ToolHandle);
+	// Tool and working copy are scratch meshes, not session meshes: the session mesh changes only once the cut is known to be good.
+	UDynamicMesh* Tool = NewScratchMesh();
 	UGeometryScriptDebug* Debug = NewDebug();
 	UGeometryScriptLibrary_MeshPrimitiveFunctions::AppendSweepPolygon(Tool, PrimitiveOptions(0), FTransform::Identity, Profile, Frames, false, true, 1.f, 1.f, 0.f, 1.f, Debug);
-	float Area = 0.f, Volume = 0.f;
-	UGeometryScriptLibrary_MeshQueryFunctions::GetMeshVolumeArea(Tool, Area, Volume);
-	if (Volume < 0.f) { UGeometryScriptLibrary_MeshNormalsFunctions::FlipNormals(Tool, Debug); }
+	const double ToolVolume = SignedVolume(Tool);
+	if (ToolVolume < 0.0) { UGeometryScriptLibrary_MeshNormalsFunctions::FlipNormals(Tool, Debug); }
+	const double GrooveVolume = FMath::Abs(ToolVolume);
+
+	UDynamicMesh* Work = NewScratchMesh();
+	Work->SetMesh(Mesh->GetMeshRef());
+	const bool bWasClosed = UGeometryScriptLibrary_MeshQueryFunctions::GetIsClosedMesh(Work);
+	const double TargetVolume = SignedVolume(Work);
+	// The boolean reads an inward-facing solid as empty space and cuts nothing: turn it outward for the cut and back afterwards.
+	const bool bFlip = bWasClosed && TargetVolume < 0.0;
+	if (bFlip) { UGeometryScriptLibrary_MeshNormalsFunctions::FlipNormals(Work, Debug); }
+
 	FGeometryScriptMeshBooleanOptions Options;
 	Options.bFillHoles = true;
 	Options.bSimplifyOutput = true;
-	UGeometryScriptLibrary_MeshBooleanFunctions::ApplyMeshBoolean(Mesh, FTransform::Identity, Tool, FTransform::Identity, EGeometryScriptBooleanOperation::Subtract, Options, Debug);
-	ReleaseMesh(ToolHandle);
-	return Finish(Handle, Mesh, Debug, FString::Printf(TEXT("Cut a %.1f x %.1f groove along a %d-point polyline"), Width, Depth, Points.Num()));
+	Options.bAllowEmptyResult = true;   // reported below
+	UGeometryScriptLibrary_MeshBooleanFunctions::ApplyMeshBoolean(Work, FTransform::Identity, Tool, FTransform::Identity, EGeometryScriptBooleanOperation::Subtract, Options, Debug);
+
+	const FString What = FString::Printf(TEXT("%.1f x %.1f groove along a %d-point polyline"), Width, Depth, Points.Num());
+	if (DebugHasErrors(Debug)) { return Fail(Handle, FString::Printf(TEXT("Could not cut a %s, mesh unchanged: %s"), *What, *DebugText(Debug))); }
+	if (TriCount(Work) == 0)
+	{
+		return Fail(Handle, FString::Printf(TEXT("A %s would remove the whole mesh, mesh unchanged - reduce Width or Depth"), *What));
+	}
+
+	FString Outcome = TEXT("not verified: the mesh is open, so the removed volume cannot be measured - check the result, or close the mesh first");
+	if (bWasClosed)
+	{
+		// The boolean reports success whatever it did, so look for the groove itself.
+		bool bOpenGroove = false, bSealedCavity = false;
+		FindGroove(Work->GetMeshRef(), Tool->GetMeshRef(), Mesh->GetMeshRef(), FMath::Min(Width, Depth) * 0.01, bOpenGroove, bSealedCavity);
+		if (bSealedCavity)
+		{
+			return Fail(Handle, FString::Printf(TEXT("A %s stays inside the solid and would leave a sealed cavity, mesh unchanged - move Points onto the surface, raise Depth until the groove breaks through it, or check UpVector"), *What));
+		}
+		const bool bClosed = UGeometryScriptLibrary_MeshQueryFunctions::GetIsClosedMesh(Work);
+		const double Removed = FMath::Abs(TargetVolume) - SignedVolume(Work);
+		// Only rounding is left to exclude: it grows with the tool's extent (about 1e-5 of the volume of a 600 m one), and a long path may cut only a short way.
+		if (!bOpenGroove || (bClosed && Removed <= GrooveVolume * 1e-4))
+		{
+			return Fail(Handle, FString::Printf(TEXT("No measurable open groove from a %s, mesh unchanged: it may miss the surface, be too shallow, repeat an existing groove or swallow a separate piece whole - put Points on the surface, reduce Width or Depth around small pieces, check UpVector, and check that every piece of the mesh faces outward"), *What));
+		}
+		Outcome = bClosed ? FString::Printf(TEXT("removed %.6g cm3, mesh still closed"), Removed)
+			: TEXT("not verified: the cut left the mesh open, so the removed volume cannot be measured - run repair, then check the result");
+	}
+	if (bFlip) { UGeometryScriptLibrary_MeshNormalsFunctions::FlipNormals(Work, Debug); }
+	Mesh->SetMesh(MoveTemp(Work->GetMeshRef()));
+	return Finish(Handle, Mesh, Debug, FString::Printf(TEXT("Cut a %s: %s"), *What, *Outcome));
 }
 
 // Restored from upstream: the native replacement does not do all of this (cut audit).

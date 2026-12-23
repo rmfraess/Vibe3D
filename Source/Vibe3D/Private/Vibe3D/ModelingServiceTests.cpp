@@ -9,6 +9,7 @@
 #include "Animation/Skeleton.h"
 #include "AssetCompilingManager.h"
 #include "GeometryScript/MeshMaterialFunctions.h"
+#include "GeometryScript/MeshNormalsFunctions.h"
 #include "GeometryScript/MeshPrimitiveFunctions.h"
 #include "GeometryScript/MeshQueryFunctions.h"
 #include "GeometryScript/MeshSelectionFunctions.h"
@@ -414,6 +415,154 @@ bool FVibe3DModelingUVsTexturingTest::RunTest(const FString&)
 	FAssetCompilingManager::Get().FinishAllCompilation();
 	UModelingService::ReleaseAllMeshes();
 	TestTrue(TEXT("test folder removed"), UEditorAssetLibrary::DeleteDirectory(kModelingTestDir));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVibe3DModelingGrooveVerificationTest, "Vibe3D.Modeling.GrooveVerification", kModelingTestFlags)
+bool FVibe3DModelingGrooveVerificationTest::RunTest(const FString&)
+{
+	FScopedModelingSession Session;
+	struct FMeshState
+	{
+		int32 Vertices = 0, Triangles = 0, Pieces = 0;
+		float Area = 0.f, Volume = 0.f;
+		bool bClosed = false;
+		TArray<FVector> Positions;
+		TArray<UE::Geometry::FIndex3i> Indices;
+	};
+	const auto State = [](int32 Handle)
+	{
+		UDynamicMesh* Mesh = UModelingService::GetDynamicMesh(Handle);
+		FMeshState S;
+		const UE::Geometry::FDynamicMesh3& M = Mesh->GetMeshRef();
+		for (const int32 Vid : M.VertexIndicesItr()) { S.Positions.Add(M.GetVertex(Vid)); }
+		for (const int32 Tid : M.TriangleIndicesItr()) { S.Indices.Add(M.GetTriangle(Tid)); }
+		S.Vertices = M.VertexCount();
+		S.Triangles = Mesh->GetTriangleCount();
+		S.Pieces = UGeometryScriptLibrary_MeshQueryFunctions::GetNumConnectedComponents(Mesh);
+		S.bClosed = UGeometryScriptLibrary_MeshQueryFunctions::GetIsClosedMesh(Mesh);
+		UGeometryScriptLibrary_MeshQueryFunctions::GetMeshVolumeArea(Mesh, S.Area, S.Volume);
+		return S;
+	};
+	/** Cuts, and checks what holds for every call: no session mesh left behind, and nothing changed when it failed. */
+	const auto Cut = [this, &State](const TCHAR* What, int32 Handle, const TArray<FVector>& Points, float Width, float Depth, TOptional<bool> ExpectSuccess)
+	{
+		const FMeshState Before = State(Handle);
+		const int32 Meshes = UModelingService::ListMeshes().Num();
+		const FModelingResult Result = UModelingService::CutGrooveAlongPolyline(Handle, Points, Width, Depth);
+		AddInfo(FString::Printf(TEXT("%s: %s"), What, *Result.Message));
+		if (ExpectSuccess.IsSet()) { TestEqual(FString::Printf(TEXT("%s: success flag"), What), Result.bSuccess, ExpectSuccess.GetValue()); }
+		TestEqual(FString::Printf(TEXT("%s: no temporary mesh left"), What), UModelingService::ListMeshes().Num(), Meshes);
+		if (!ExpectSuccess.Get(Result.bSuccess))
+		{
+			const FMeshState After = State(Handle);
+			TestEqual(FString::Printf(TEXT("%s: same vertices"), What), After.Vertices, Before.Vertices);
+			TestEqual(FString::Printf(TEXT("%s: same triangles"), What), After.Triangles, Before.Triangles);
+			TestEqual(FString::Printf(TEXT("%s: same volume"), What), After.Volume, Before.Volume, 0.f);
+			TestEqual(FString::Printf(TEXT("%s: same area"), What), After.Area, Before.Area, 0.f);
+			TestTrue(FString::Printf(TEXT("%s: same vertex positions"), What), After.Positions == Before.Positions);
+			TestTrue(FString::Printf(TEXT("%s: same triangle indices"), What), After.Indices == Before.Indices);
+			TestTrue(FString::Printf(TEXT("%s: says the mesh is unchanged"), What), Result.Message.Contains(TEXT("unchanged")));
+		}
+		return Result;
+	};
+	const auto Removed = [this, &State](const TCHAR* What, int32 Handle, float Before, float Expected)
+	{
+		TestTrue(FString::Printf(TEXT("%s: removed %.2f, expected %.2f"), What, Before - State(Handle).Volume, Expected), FMath::IsNearlyEqual(Before - State(Handle).Volume, Expected, 1.f));
+	};
+	const TArray<FVector> AcrossTop = { FVector(-60, 0, 100), FVector(60, 0, 100) };
+	const TArray<FVector> Inside = { FVector(-10, 0, 85), FVector(10, 0, 85) };
+
+	// A slab from z 0 to 100: an open groove is measured, a miss and a buried cut are refused.
+	const int32 Slab = MakeBox(100.f);
+	const FModelingResult Open = Cut(TEXT("open groove"), Slab, AcrossTop, 2.f, 1.f, true);
+	Removed(TEXT("open groove"), Slab, 1000000.f, 200.f);
+	TestTrue(TEXT("open groove: closed state and volume reported"), Open.Message.Contains(TEXT("removed 200 cm3")) && Open.Message.Contains(TEXT("still closed")));
+	Cut(TEXT("groove above the slab"), MakeBox(100.f), { FVector(-60, 0, 200), FVector(60, 0, 200) }, 2.f, 1.f, false);
+	Cut(TEXT("groove inside the slab"), MakeBox(100.f), Inside, 2.f, 1.f, false);
+	Cut(TEXT("groove around the whole slab"), MakeBox(100.f), { FVector(-60, 0, 50), FVector(60, 0, 50) }, 200.f, 100.f, false);
+
+	// A long path that only crosses the slab for a short way still cuts it; a miss on a very large part is not hidden by rounding.
+	const int32 Long = MakeBox(100.f);
+	Cut(TEXT("long groove"), Long, { FVector(-30000, 0, 100), FVector(30000, 0, 100) }, 2.f, 1.f, true);
+	TestTrue(TEXT("long groove: about 200 cm3 gone"), FMath::IsNearlyEqual(1000000.f - State(Long).Volume, 200.f, 5.f));   // the boolean rounds more the longer the tool
+	Cut(TEXT("groove above a large part"), MakeBox(500000.f), { FVector(-60, 0, 500100), FVector(60, 0, 500100) }, 2.f, 1.f, false);
+	Cut(TEXT("groove on a large part"), MakeBox(500000.f), { FVector(-60, 0, 500000), FVector(60, 0, 500000) }, 2.f, 1.f, true);   // volume not checked: it is rounded too coarsely at this size
+
+	// Paths that meet or cross themselves, and pieces that overlap: a volume is reported only for a closed result, and then it is the real one.
+	const auto CutTangled = [&](const TCHAR* What, int32 Handle, const TArray<FVector>& Points)
+	{
+		const float Before = State(Handle).Volume;
+		const FModelingResult Result = Cut(What, Handle, Points, 2.f, 1.f, {});
+		const FMeshState After = State(Handle);
+		AddInfo(FString::Printf(TEXT("%s: success %d, closed %d, volume %.3f"), What, Result.bSuccess, After.bClosed, After.Volume));
+		if (!Result.bSuccess) { return; }
+		const int32 At = Result.Message.Find(TEXT(": removed "));
+		TestEqual(FString::Printf(TEXT("%s: volume reported only when closed"), What), At != INDEX_NONE, After.bClosed);
+		if (After.bClosed && At != INDEX_NONE) { Removed(What, Handle, Before, FCString::Atof(*Result.Message.Mid(At + 10))); }
+		if (!After.bClosed) { TestTrue(FString::Printf(TEXT("%s: not verified"), What), Result.Message.Contains(TEXT("not verified"))); }
+	};
+	CutTangled(TEXT("square loop"), MakeBox(100.f), { FVector(-30, -30, 100), FVector(30, -30, 100), FVector(30, 30, 100), FVector(-30, 30, 100), FVector(-30, -30, 100) });
+	CutTangled(TEXT("bow-tie"), MakeBox(100.f), { FVector(-30, -30, 100), FVector(30, 30, 100), FVector(30, -30, 100), FVector(-30, 30, 100) });
+	const int32 Overlap = MakeBox(100.f);
+	AddBox(Overlap, FTransform(FVector(60, 10, -10)), 100.f, 100.f, 100.f);
+	CutTangled(TEXT("overlapping pieces"), Overlap, { FVector(-60, 0, 100), FVector(130, 0, 85) });
+
+	// An open target cannot be measured: the cut is kept and the message says so.
+	const int32 Shell = MakeBox(100.f);
+	UDynamicMesh* ShellMesh = UModelingService::GetDynamicMesh(Shell);
+	FGeometryScriptMeshSelection Bottom;
+	UGeometryScriptLibrary_MeshSelectionFunctions::SelectMeshElementsByNormalAngle(ShellMesh, Bottom, -FVector::UpVector, 5.f);
+	int32 Deleted = 0;
+	UGeometryScriptLibrary_MeshBasicEditFunctions::DeleteSelectedTrianglesFromMesh(ShellMesh, Bottom, Deleted);
+	TestFalse(TEXT("open target is open"), State(Shell).bClosed);
+	const int32 ShellTris = Tris(Shell);
+	const FModelingResult Unverified = Cut(TEXT("open target"), Shell, AcrossTop, 2.f, 1.f, true);
+	TestTrue(TEXT("open target: not verified"), Unverified.Message.Contains(TEXT("not verified")));
+	TestTrue(TEXT("open target: groove kept"), Tris(Shell) > ShellTris);
+
+	// Right through: two closed pieces are a result, not a cavity.
+	const int32 Split = MakeBox(100.f);
+	Cut(TEXT("split"), Split, { FVector(-60, 0, 50), FVector(60, 0, 50) }, 2.f, 60.f, true);
+	Removed(TEXT("split"), Split, 1000000.f, 20000.f);
+	TestTrue(TEXT("split: two closed pieces"), State(Split).Pieces == 2 && State(Split).bClosed);
+
+	// Two separate pieces, one grooved.
+	const int32 Pair = MakeBox(100.f);
+	AddBox(Pair, FTransform(FVector(300, 0, 0)), 100.f, 100.f, 100.f);
+	Cut(TEXT("two pieces"), Pair, AcrossTop, 2.f, 1.f, true);
+	Removed(TEXT("two pieces"), Pair, 2000000.f, 200.f);
+	TestTrue(TEXT("two pieces: still two, closed"), State(Pair).Pieces == 2 && State(Pair).bClosed);
+
+	// Losing a whole separate piece is not a groove.
+	const int32 Swallow = MakeBox(10.f);
+	AddBox(Swallow, FTransform(FVector(300, 0, 0)), 100.f, 100.f, 100.f);
+	Cut(TEXT("swallowed piece"), Swallow, { FVector(-10, 0, 5), FVector(10, 0, 5) }, 20.f, 10.f, false);
+
+	// A cavity that was there before (z 30 to 70) is not the groove's: outside, and on the cavity's own wall, the cut stands.
+	const int32 Void = UModelingService::CreateMesh().Handle;
+	AddBox(Void, FTransform(FVector(0, 0, 30)), 40.f, 40.f, 40.f);
+	UGeometryScriptLibrary_MeshNormalsFunctions::FlipNormals(UModelingService::GetDynamicMesh(Void));
+	const auto MakeHollow = [Void]()
+	{
+		const int32 Handle = MakeBox(100.f);
+		UGeometryScriptLibrary_MeshBasicEditFunctions::AppendMesh(UModelingService::GetDynamicMesh(Handle), UModelingService::GetDynamicMesh(Void), FTransform::Identity);
+		return Handle;
+	};
+	const int32 Hollow = MakeHollow();
+	Cut(TEXT("hollow, groove outside"), Hollow, AcrossTop, 2.f, 1.f, true);
+	Removed(TEXT("hollow, groove outside"), Hollow, 936000.f, 200.f);
+	const int32 HollowWall = MakeHollow();
+	Cut(TEXT("hollow, groove on the cavity wall"), HollowWall, { FVector(-10, 0, 70), FVector(10, 0, 70) }, 2.f, 1.f, true);
+	Removed(TEXT("hollow, groove on the cavity wall"), HollowWall, 936000.f, 40.f);
+	Cut(TEXT("hollow, groove buried beside the cavity"), MakeHollow(), Inside, 2.f, 1.f, false);
+
+	// Facing inward (negative volume): cut the same way, and handed back facing inward.
+	const int32 Inward = MakeBox(100.f);
+	UGeometryScriptLibrary_MeshNormalsFunctions::FlipNormals(UModelingService::GetDynamicMesh(Inward));
+	Cut(TEXT("inward target"), Inward, AcrossTop, 2.f, 1.f, true);
+	Removed(TEXT("inward target"), Inward, -1000000.f, -200.f);
+	Cut(TEXT("inward target, buried"), Inward, Inside, 2.f, 1.f, false);
 	return true;
 }
 
